@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import torch
 import numpy as np
 import pandas as pd
 from binance.client import Client
@@ -16,7 +17,7 @@ from model import KronosTokenizer, Kronos, KronosPredictor
 Config = {
     "REPO_PATH": Path(__file__).parent.resolve(),
     "MODEL_PATH": "../Kronos_model",
-    "SYMBOL": 'BTCUSDT',
+    "SYMBOL": 'UNIUSDT',
     "INTERVAL": '1h',
     "HIST_POINTS": 360,
     "PRED_HORIZON": 24,
@@ -32,8 +33,16 @@ def load_model():
     model = Kronos.from_pretrained("NeoQuasar/Kronos-small", cache_dir=Config["MODEL_PATH"])
     tokenizer.eval()
     model.eval()
-    predictor = KronosPredictor(model, tokenizer, device="cpu", max_context=512)
-    print("Model loaded successfully.")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    predictor = KronosPredictor(model, tokenizer, device=device, max_context=512)
+    if device == "cuda":
+        try:
+            gpu_name = torch.cuda.get_device_name(0)
+            print(f"Model loaded successfully. Using device: {device} ({gpu_name})")
+        except Exception:
+            print(f"Model loaded successfully. Using device: {device}")
+    else:
+        print(f"Model loaded successfully. Using device: {device}")
     return predictor
 
 
