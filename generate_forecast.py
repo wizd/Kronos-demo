@@ -15,23 +15,56 @@ from binance.client import Client
 from model import KronosTokenizer, Kronos, KronosPredictor
 
 
-def load_model(model_cache_dir: Path):
+def load_model(model_cache_dir: Path, desired_device: str = "auto", model_variant: str = "small"):
     print("Loading Kronos model...")
-    tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base", cache_dir=str(model_cache_dir))
-    model = Kronos.from_pretrained("NeoQuasar/Kronos-base", cache_dir=str(model_cache_dir))
+    # Map model variant to HF repo ids and context length
+    variant = (model_variant or "small").lower()
+    variant_map = {
+        "mini": {
+            "model_id": "NeoQuasar/Kronos-mini",
+            "tokenizer_id": "NeoQuasar/Kronos-Tokenizer-2k",
+            "max_context": 2048,
+        },
+        "small": {
+            "model_id": "NeoQuasar/Kronos-Small",  # keep accepted casing
+            "tokenizer_id": "NeoQuasar/Kronos-Tokenizer-base",
+            "max_context": 512,
+        },
+        "base": {
+            "model_id": "NeoQuasar/Kronos-base",
+            "tokenizer_id": "NeoQuasar/Kronos-Tokenizer-base",
+            "max_context": 512,
+        },
+    }
+    if variant not in variant_map:
+        raise ValueError(f"Unsupported model variant: {model_variant}")
+
+    cfg = variant_map[variant]
+    tokenizer = KronosTokenizer.from_pretrained(cfg["tokenizer_id"], cache_dir=str(model_cache_dir))
+    model = Kronos.from_pretrained(cfg["model_id"], cache_dir=str(model_cache_dir))
     tokenizer.eval()
     model.eval()
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    predictor = KronosPredictor(model, tokenizer, device=device, max_context=512)
+    # Resolve device per user preference
+    desired_device = (desired_device or "auto").lower()
+    if desired_device == "cpu":
+        device = "cpu"
+    elif desired_device == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("Requested CUDA but no CUDA device is available.")
+        device = "cuda"
+    else:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    predictor = KronosPredictor(model, tokenizer, device=device, max_context=cfg["max_context"]) 
     if device == "cuda":
         try:
             gpu_name = torch.cuda.get_device_name(0)
-            print(f"Model loaded successfully. Using device: {device} ({gpu_name})")
+            print(f"Model loaded successfully. Using device: {device} ({gpu_name}) | variant: {variant} | context: {cfg['max_context']}")
         except Exception:
-            print(f"Model loaded successfully. Using device: {device}")
+            print(f"Model loaded successfully. Using device: {device} | variant: {variant} | context: {cfg['max_context']}")
     else:
-        print(f"Model loaded successfully. Using device: {device}")
-    return predictor
+        print(f"Model loaded successfully. Using device: {device} | variant: {variant} | context: {cfg['max_context']}")
+    return predictor, variant
 
 
 def fetch_binance_data(symbol: str, interval: str, hist_points: int, vol_window: int) -> pd.DataFrame:
@@ -150,6 +183,8 @@ def main():
     parser.add_argument('--vol-window', type=int, default=24, help='Window (hours) for historical volatility baseline')
     parser.add_argument('--outdir', type=str, default='outputs', help='Directory to save outputs')
     parser.add_argument('--model-cache', type=str, default='../Kronos_model', help='Model cache directory')
+    parser.add_argument('--device', type=str, default='auto', choices=['auto', 'cpu', 'cuda'], help='Select device to run inference')
+    parser.add_argument('--model', type=str, default='small', choices=['mini', 'small', 'base'], help='Select model size (default: small)')
 
     args = parser.parse_args()
 
@@ -160,7 +195,7 @@ def main():
     model_cache_dir = (repo_path / args.model_cache).resolve()
     model_cache_dir.mkdir(parents=True, exist_ok=True)
 
-    predictor = load_model(model_cache_dir)
+    predictor, variant = load_model(model_cache_dir, desired_device=args.device, model_variant=args.model)
 
     df_full = fetch_binance_data(args.symbol, args.interval, args.hist_points, args.vol_window)
     df_for_model = df_full.iloc[:-1]
@@ -201,6 +236,7 @@ def main():
         "pred_horizon_hours": args.pred_horizon,
         "samples": args.samples,
         "generated_at_utc": now_utc.strftime('%Y-%m-%d %H:%M:%S'),
+        "model": variant,
         "metrics": {
             "upside_probability": round(float(upside_prob), 4),
             "volatility_amplification_probability": round(float(vol_amp_prob), 4),
